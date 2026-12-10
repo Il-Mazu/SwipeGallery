@@ -2,9 +2,9 @@ package com.ilmazu.swipegallery.ui
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -69,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,6 +83,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -96,13 +99,16 @@ import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import coil3.size.Precision
 import com.ilmazu.swipegallery.model.PhotoItem
 import com.ilmazu.swipegallery.model.contentUri
 import com.ilmazu.swipegallery.model.formatFileSize
 import com.ilmazu.swipegallery.state.SwipeAction
+import com.ilmazu.swipegallery.state.resolveSwipeGesture
 import com.ilmazu.swipegallery.update.ReleaseInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -280,7 +286,7 @@ private fun DeckScreen(
     val deck = uiState.deck
     val buttonSwipeFlow = remember { MutableSharedFlow<SwipeAction>(extraBufferCapacity = 1) }
 
-    LaunchedEffect(deck.remainingPhotos) {
+    LaunchedEffect(deck.currentPhoto?.id) {
         preloadNextPhotos(context, deck.remainingPhotos.drop(1).take(3))
     }
 
@@ -350,7 +356,7 @@ private fun DeckScreen(
                 else -> {
                     val current = deck.currentPhoto!!
                     val next = deck.nextPhoto
-                    var dragProgress by remember(current.id) { mutableStateOf(0f) }
+                    var dragProgress by remember(current.id) { mutableFloatStateOf(0f) }
 
                     if (next != null) {
                         val scale = 0.94f + 0.06f * dragProgress
@@ -579,80 +585,120 @@ private fun SwipeablePhotoCard(
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val offsetX = remember { Animatable(0f) }
-    val offsetY = remember { Animatable(0f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
     var isAnimatingOut by remember { mutableStateOf(false) }
+    var snapBackJob by remember { mutableStateOf<Job?>(null) }
 
     BoxWithConstraints(modifier = modifier) {
         val cardWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val swipeThresholdPx = maxOf(with(density) { 110.dp.toPx() }, cardWidthPx * 0.28f)
+        val distanceThresholdPx = minOf(with(density) { 68.dp.toPx() }, cardWidthPx * 0.18f)
+        val flingVelocityPx = with(density) { 420.dp.toPx() }
+        val minFlingDistancePx = with(density) { 20.dp.toPx() }
         val exitDistancePx = cardWidthPx * 1.45f
 
         suspend fun animateOut(action: SwipeAction) {
             if (isAnimatingOut) return
             isAnimatingOut = true
-            val targetX = if (action == SwipeAction.KEEP) exitDistancePx else -exitDistancePx
+            snapBackJob?.cancel()
+            snapBackJob = null
             onDragProgress(1f)
-            offsetX.animateTo(
-                targetValue = targetX,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            )
+            val targetX = if (action == SwipeAction.KEEP) exitDistancePx else -exitDistancePx
+            try {
+                animate(
+                    initialValue = offsetX,
+                    targetValue = targetX,
+                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                ) { value, _ ->
+                    offsetX = value
+                }
+            } catch (e: CancellationException) {
+                isAnimatingOut = false
+                throw e
+            }
             onSwiped(action)
         }
 
+        fun launchSnapBack() {
+            snapBackJob?.cancel()
+            snapBackJob = scope.launch {
+                val startX = offsetX
+                val startY = offsetY
+                launch {
+                    animate(
+                        initialValue = startX,
+                        targetValue = 0f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    ) { value, _ ->
+                        offsetX = value
+                        onDragProgress((abs(value) / distanceThresholdPx).coerceIn(0f, 1f))
+                    }
+                }
+                launch {
+                    animate(
+                        initialValue = startY,
+                        targetValue = 0f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    ) { value, _ ->
+                        offsetY = value
+                    }
+                }
+            }
+        }
+
         LaunchedEffect(externalSwipeFlow) {
-            externalSwipeFlow.collectLatest { action ->
+            externalSwipeFlow.collect { action ->
                 animateOut(action)
             }
         }
 
-        val currentX = offsetX.value
-        val fraction = (abs(currentX) / swipeThresholdPx).coerceIn(0f, 1f)
-        LaunchedEffect(fraction) {
-            onDragProgress(fraction)
-        }
-
-        val stampAlpha = ((abs(currentX) - 24f) / (swipeThresholdPx * 0.7f)).coerceIn(0f, 1f)
-        val isRight = currentX > 0f
+        val stampAlpha = ((abs(offsetX) - 12f) / (distanceThresholdPx * 0.65f)).coerceIn(0f, 1f)
+        val isRight = offsetX > 0f
 
         PhotoCardSurface(
             photo = photo,
             modifier = Modifier
                 .fillMaxSize()
-                .offset { IntOffset(offsetX.value.roundToInt(), offsetY.value.roundToInt()) }
+                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                 .graphicsLayer {
-                    rotationZ = (offsetX.value / cardWidthPx) * 14f
+                    rotationZ = (offsetX / cardWidthPx) * 14f
                 }
                 .pointerInput(photo.id) {
+                    val velocityTracker = VelocityTracker()
                     detectDragGestures(
+                        onDragStart = {
+                            if (isAnimatingOut) return@detectDragGestures
+                            snapBackJob?.cancel()
+                            snapBackJob = null
+                            velocityTracker.resetTracking()
+                        },
                         onDragEnd = {
                             if (isAnimatingOut) return@detectDragGestures
-                            scope.launch {
-                                val x = offsetX.value
-                                when {
-                                    x > swipeThresholdPx -> animateOut(SwipeAction.KEEP)
-                                    x < -swipeThresholdPx -> animateOut(SwipeAction.TRASH)
-                                    else -> {
-                                        launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                        launch { offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                    }
-                                }
+                            val velocityX = velocityTracker.calculateVelocity().x
+                            val decision = resolveSwipeGesture(
+                                offsetX = offsetX,
+                                velocityX = velocityX,
+                                distanceThresholdPx = distanceThresholdPx,
+                                flingVelocityPx = flingVelocityPx,
+                                minFlingDistancePx = minFlingDistancePx,
+                            )
+                            if (decision != null) {
+                                scope.launch { animateOut(decision) }
+                            } else {
+                                launchSnapBack()
                             }
                         },
                         onDragCancel = {
                             if (isAnimatingOut) return@detectDragGestures
-                            scope.launch {
-                                launch { offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                launch { offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                            }
+                            launchSnapBack()
                         },
                         onDrag = { change, dragAmount ->
                             if (isAnimatingOut) return@detectDragGestures
                             change.consume()
-                            scope.launch {
-                                offsetX.snapTo(offsetX.value + dragAmount.x)
-                                offsetY.snapTo(offsetY.value + dragAmount.y * 0.35f)
-                            }
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            offsetX += dragAmount.x
+                            offsetY += dragAmount.y * 0.35f
+                            onDragProgress((abs(offsetX) / distanceThresholdPx).coerceIn(0f, 1f))
                         },
                     )
                 }
@@ -695,6 +741,7 @@ private fun PhotoCardSurface(
     val formattedDate = remember(photo.dateTakenMs) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(photo.dateTakenMs))
     }
+    var loadFailed by remember(photo.id) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -704,12 +751,36 @@ private fun PhotoCardSurface(
         AsyncImage(
             model = ImageRequest.Builder(context)
                 .data(photo.contentUri())
+                .size(1080, 1920)
+                .precision(Precision.INEXACT)
                 .crossfade(120)
                 .build(),
             contentDescription = photo.displayName,
             contentScale = ContentScale.Fit,
+            onSuccess = { loadFailed = false },
+            onError = { loadFailed = true },
             modifier = Modifier.fillMaxSize(),
         )
+
+        if (loadFailed) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BrokenImage,
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier.size(48.dp),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Immagine non leggibile",
+                    color = TextSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
 
         Box(
             modifier = Modifier
@@ -1120,9 +1191,10 @@ private fun UpdateAvailableDialog(
                 )
                 if (isDownloading) {
                     Spacer(modifier = Modifier.height(16.dp))
-                    if (downloadProgress != null && downloadProgress >= 0f) {
+                    val progress = downloadProgress ?: -1f
+                    if (progress >= 0f) {
                         LinearProgressIndicator(
-                            progress = { downloadProgress },
+                            progress = { progress },
                             modifier = Modifier.fillMaxWidth(),
                             color = KeepGreen,
                             trackColor = SurfaceRaised,
@@ -1166,6 +1238,8 @@ private fun preloadNextPhotos(context: Context, photos: List<PhotoItem>) {
     photos.forEach { photo ->
         val request = ImageRequest.Builder(context)
             .data(photo.contentUri())
+            .size(1080, 1920)
+            .precision(Precision.INEXACT)
             .build()
         imageLoader.enqueue(request)
     }

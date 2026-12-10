@@ -38,20 +38,20 @@ data class DeckState(
             .sortedByDescending { it.value }
             .map { it.key to it.value }
 
-    val scopedPhotos: List<PhotoItem>
-        get() = if (selectedBucket == null) {
+    val scopedPhotos: List<PhotoItem> by lazy(LazyThreadSafetyMode.NONE) {
+        if (selectedBucket == null) {
             allPhotos
         } else {
             allPhotos.filter { it.bucketName == selectedBucket }
         }
+    }
 
-    val remainingPhotos: List<PhotoItem>
-        get() {
-            val base = scopedPhotos.filter { it.id !in keptIds && it.id !in trashedIdSet }
-            val anchor = anchorPhotoId ?: return base
-            val idx = base.indexOfFirst { it.id == anchor }
-            return if (idx > 0) base.drop(idx) + base.take(idx) else base
-        }
+    val remainingPhotos: List<PhotoItem> by lazy(LazyThreadSafetyMode.NONE) {
+        val base = scopedPhotos.filter { it.id !in keptIds && it.id !in trashedIdSet }
+        val anchor = anchorPhotoId ?: return@lazy base
+        val idx = base.indexOfFirst { it.id == anchor }
+        if (idx > 0) base.drop(idx) + base.take(idx) else base
+    }
 
     val currentPhoto: PhotoItem?
         get() = remainingPhotos.firstOrNull()
@@ -209,4 +209,18 @@ fun decodeHistory(raw: String?): List<HistoryEntry> {
         }
         HistoryEntry(id, action)
     }
+}
+
+fun resolveSwipeGesture(
+    offsetX: Float,
+    velocityX: Float,
+    distanceThresholdPx: Float,
+    flingVelocityPx: Float,
+    minFlingDistancePx: Float,
+): SwipeAction? = when {
+    offsetX >= distanceThresholdPx || (velocityX >= flingVelocityPx && offsetX >= minFlingDistancePx) ->
+        SwipeAction.KEEP
+    offsetX <= -distanceThresholdPx || (velocityX <= -flingVelocityPx && offsetX <= -minFlingDistancePx) ->
+        SwipeAction.TRASH
+    else -> null
 }

@@ -8,6 +8,7 @@ import com.ilmazu.swipegallery.state.decodeHistory
 import com.ilmazu.swipegallery.state.decodeIds
 import com.ilmazu.swipegallery.state.encodeHistory
 import com.ilmazu.swipegallery.state.encodeIds
+import com.ilmazu.swipegallery.state.resolveSwipeGesture
 import com.ilmazu.swipegallery.update.isNewerVersion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -131,5 +132,19 @@ class SwipeDeckLogicTest {
         assertTrue(isNewerVersion("v1.1.1-rc1", "1.1.0"))
         assertFalse(isNewerVersion("v1.1.0", "1.1.0"))
         assertFalse(isNewerVersion("v1.0.9", "1.1.0"))
+    }
+
+    @Test
+    fun resolveSwipeGestureSupportsShortFlicksAndDistanceThreshold() {
+        val threshold = 180f
+        val flingVel = 1000f
+        val minFlingDist = 50f
+
+        assertNull(resolveSwipeGesture(40f, 200f, threshold, flingVel, minFlingDist))
+        assertNull(resolveSwipeGesture(20f, 1500f, threshold, flingVel, minFlingDist))
+        assertEquals(SwipeAction.KEEP, resolveSwipeGesture(190f, 0f, threshold, flingVel, minFlingDist))
+        assertEquals(SwipeAction.TRASH, resolveSwipeGesture(-190f, 0f, threshold, flingVel, minFlingDist))
+        assertEquals(SwipeAction.KEEP, resolveSwipeGesture(65f, 1200f, threshold, flingVel, minFlingDist))
+        assertEquals(SwipeAction.TRASH, resolveSwipeGesture(-65f, -1200f, threshold, flingVel, minFlingDist))
     }
 }
