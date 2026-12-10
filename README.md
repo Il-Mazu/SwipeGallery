@@ -1,10 +1,11 @@
 # SwipeGallery
 
-Android gallery cleaner built with Kotlin and Jetpack Compose. Review photos one by one: swipe left to queue for deletion, swipe right to keep.
+Android gallery cleaner built with Kotlin and Jetpack Compose. Review photos and videos one by one: swipe left to queue for deletion, swipe right to keep.
 
 ## Features
 
-- **Swipe deck**: drag left to trash or right to keep, with preloading for the next photos and one-handed action buttons.
+- **Photos & videos**: supports both images and muted auto-playing videos (with unmute toggle and fullscreen playback).
+- **Tinder-style swipe deck**: 1:1 drag with pivot rotation, velocity flicks, preloaded thumbnails, and one-handed action buttons.
 - **Undo history**: revert up to 100 recent swipes, even across album filters.
 - **Album filter**: focus on a specific folder (Camera, WhatsApp, Screenshots, etc.) or review all photos.
 - **Open in Gallery**: jump directly to the system gallery app for the current photo from the three-dots menu (or fullscreen view).

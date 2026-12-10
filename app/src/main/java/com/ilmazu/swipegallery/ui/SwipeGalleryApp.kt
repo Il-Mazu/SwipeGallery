@@ -3,6 +3,7 @@ package com.ilmazu.swipegallery.ui
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -45,9 +46,12 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,6 +85,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -102,6 +107,7 @@ import coil3.request.crossfade
 import coil3.size.Precision
 import com.ilmazu.swipegallery.model.PhotoItem
 import com.ilmazu.swipegallery.model.contentUri
+import com.ilmazu.swipegallery.model.formatDuration
 import com.ilmazu.swipegallery.model.formatFileSize
 import com.ilmazu.swipegallery.state.SwipeAction
 import com.ilmazu.swipegallery.state.resolveSwipeGesture
@@ -248,7 +254,7 @@ private fun PermissionScreen(onRequestPermission: () -> Unit) {
         )
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "SwipeGallery legge solo le foto in locale per mostrartele una alla volta. Nessun dato esce dal telefono.",
+            text = "SwipeGallery legge foto e video in locale per mostrarteli uno alla volta. Nessun dato esce dal telefono.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center,
@@ -260,7 +266,7 @@ private fun PermissionScreen(onRequestPermission: () -> Unit) {
             colors = ButtonDefaults.buttonColors(containerColor = TextPrimary, contentColor = BgColor),
         ) {
             Text(
-                text = "Consenti accesso alle foto",
+                text = "Consenti accesso alla galleria",
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 fontWeight = FontWeight.SemiBold,
             )
@@ -285,6 +291,7 @@ private fun DeckScreen(
     val context = LocalContext.current
     val deck = uiState.deck
     val buttonSwipeFlow = remember { MutableSharedFlow<SwipeAction>(extraBufferCapacity = 1) }
+    var isMuted by remember { mutableStateOf(true) }
 
     LaunchedEffect(deck.currentPhoto?.id) {
         preloadNextPhotos(context, deck.remainingPhotos.drop(1).take(3))
@@ -324,13 +331,36 @@ private fun DeckScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Accesso parziale: vedi solo le foto selezionate.",
+                        text = "Accesso parziale: vedi solo i file selezionati.",
                         color = TextSecondary,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = onRequestPermission) {
-                        Text("Tutte", color = TextPrimary)
+                        Text("Tutti", color = TextPrimary)
+                    }
+                }
+            }
+        } else if (uiState.missingVideoPermission) {
+            Surface(
+                color = SurfaceRaised,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Consenti l'accesso ai video per vederli nel mazzo.",
+                        color = TextSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onRequestPermission) {
+                        Text("Consenti", color = TextPrimary)
                     }
                 }
             }
@@ -363,6 +393,10 @@ private fun DeckScreen(
                         val alpha = 0.65f + 0.35f * dragProgress
                         PhotoCardSurface(
                             photo = next,
+                            isActiveCard = false,
+                            isVideoPlaying = false,
+                            isMuted = isMuted,
+                            onToggleMute = {},
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(vertical = 8.dp)
@@ -377,6 +411,9 @@ private fun DeckScreen(
                     key(current.id) {
                         SwipeablePhotoCard(
                             photo = current,
+                            isVideoPlaying = uiState.fullscreenPhoto == null && !uiState.showTrashScreen,
+                            isMuted = isMuted,
+                            onToggleMute = { isMuted = !isMuted },
                             externalSwipeFlow = buttonSwipeFlow,
                             onDragProgress = { dragProgress = it },
                             onSwiped = onSwipe,
@@ -577,6 +614,9 @@ private fun TopDeckBar(
 @Composable
 private fun SwipeablePhotoCard(
     photo: PhotoItem,
+    isVideoPlaying: Boolean,
+    isMuted: Boolean,
+    onToggleMute: () -> Unit,
     externalSwipeFlow: MutableSharedFlow<SwipeAction>,
     onDragProgress: (Float) -> Unit,
     onSwiped: (SwipeAction) -> Unit,
@@ -587,30 +627,42 @@ private fun SwipeablePhotoCard(
     val density = LocalDensity.current
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
+    var dragFromBottom by remember { mutableStateOf(false) }
     var isAnimatingOut by remember { mutableStateOf(false) }
     var snapBackJob by remember { mutableStateOf<Job?>(null) }
 
     BoxWithConstraints(modifier = modifier) {
         val cardWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val distanceThresholdPx = minOf(with(density) { 68.dp.toPx() }, cardWidthPx * 0.18f)
-        val flingVelocityPx = with(density) { 420.dp.toPx() }
-        val minFlingDistancePx = with(density) { 20.dp.toPx() }
-        val exitDistancePx = cardWidthPx * 1.45f
+        val cardHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val distanceThresholdPx = minOf(with(density) { 80.dp.toPx() }, cardWidthPx * 0.22f)
+        val flingVelocityPx = with(density) { 350.dp.toPx() }
+        val minFlingDistancePx = with(density) { 18.dp.toPx() }
+        val exitDistancePx = cardWidthPx * 1.6f
 
-        suspend fun animateOut(action: SwipeAction) {
+        suspend fun animateOut(
+            action: SwipeAction,
+            velocityX: Float = 0f,
+            velocityY: Float = 0f,
+        ) {
             if (isAnimatingOut) return
             isAnimatingOut = true
             snapBackJob?.cancel()
             snapBackJob = null
             onDragProgress(1f)
+
+            val startX = offsetX
+            val startY = offsetY
             val targetX = if (action == SwipeAction.KEEP) exitDistancePx else -exitDistancePx
+            val targetY = (startY + velocityY * 0.14f).coerceIn(-cardHeightPx * 0.55f, cardHeightPx * 0.55f)
+
             try {
                 animate(
-                    initialValue = offsetX,
-                    targetValue = targetX,
-                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
-                ) { value, _ ->
-                    offsetX = value
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 170, easing = LinearOutSlowInEasing),
+                ) { fraction, _ ->
+                    offsetX = startX + (targetX - startX) * fraction
+                    offsetY = startY + (targetY - startY) * fraction
                 }
             } catch (e: CancellationException) {
                 isAnimatingOut = false
@@ -628,7 +680,10 @@ private fun SwipeablePhotoCard(
                     animate(
                         initialValue = startX,
                         targetValue = 0f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        animationSpec = spring(
+                            dampingRatio = 0.68f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
                     ) { value, _ ->
                         offsetX = value
                         onDragProgress((abs(value) / distanceThresholdPx).coerceIn(0f, 1f))
@@ -638,7 +693,10 @@ private fun SwipeablePhotoCard(
                     animate(
                         initialValue = startY,
                         targetValue = 0f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        animationSpec = spring(
+                            dampingRatio = 0.68f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
                     ) { value, _ ->
                         offsetY = value
                     }
@@ -652,38 +710,37 @@ private fun SwipeablePhotoCard(
             }
         }
 
-        val stampAlpha = ((abs(offsetX) - 12f) / (distanceThresholdPx * 0.65f)).coerceIn(0f, 1f)
+        val stampAlpha = ((abs(offsetX) - 10f) / (distanceThresholdPx * 0.7f)).coerceIn(0f, 1f)
         val isRight = offsetX > 0f
+        val pivotSign = if (dragFromBottom) -1f else 1f
+        val rotationDeg = (offsetX / cardWidthPx) * 16f * pivotSign
 
-        PhotoCardSurface(
-            photo = photo,
+        // Stationary outer Box keeps pointerInput in screen coordinates while the inner card moves.
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                .graphicsLayer {
-                    rotationZ = (offsetX / cardWidthPx) * 14f
-                }
                 .pointerInput(photo.id) {
                     val velocityTracker = VelocityTracker()
                     detectDragGestures(
-                        onDragStart = {
+                        onDragStart = { startOffset ->
                             if (isAnimatingOut) return@detectDragGestures
                             snapBackJob?.cancel()
                             snapBackJob = null
+                            dragFromBottom = startOffset.y > cardHeightPx * 0.65f
                             velocityTracker.resetTracking()
                         },
                         onDragEnd = {
                             if (isAnimatingOut) return@detectDragGestures
-                            val velocityX = velocityTracker.calculateVelocity().x
+                            val velocity = velocityTracker.calculateVelocity()
                             val decision = resolveSwipeGesture(
                                 offsetX = offsetX,
-                                velocityX = velocityX,
+                                velocityX = velocity.x,
                                 distanceThresholdPx = distanceThresholdPx,
                                 flingVelocityPx = flingVelocityPx,
                                 minFlingDistancePx = minFlingDistancePx,
                             )
                             if (decision != null) {
-                                scope.launch { animateOut(decision) }
+                                scope.launch { animateOut(decision, velocity.x, velocity.y) }
                             } else {
                                 launchSnapBack()
                             }
@@ -697,43 +754,74 @@ private fun SwipeablePhotoCard(
                             change.consume()
                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                             offsetX += dragAmount.x
-                            offsetY += dragAmount.y * 0.35f
+                            offsetY += dragAmount.y
                             onDragProgress((abs(offsetX) / distanceThresholdPx).coerceIn(0f, 1f))
                         },
                     )
                 }
                 .clickable(enabled = !isAnimatingOut, onClick = onTap),
-            overlay = {
-                if (stampAlpha > 0.02f) {
-                    val label = if (isRight) "TIENI" else "ELIMINA"
-                    val tint = if (isRight) KeepGreen else TrashRed
-                    val align = if (isRight) Alignment.TopStart else Alignment.TopEnd
-                    Box(
-                        modifier = Modifier
-                            .align(align)
-                            .padding(24.dp)
-                            .alpha(stampAlpha)
-                            .border(3.dp, tint, RoundedCornerShape(10.dp))
-                            .background(BgColor.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            color = tint,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.5.sp,
+        ) {
+            PhotoCardSurface(
+                photo = photo,
+                isActiveCard = true,
+                isVideoPlaying = isVideoPlaying,
+                isMuted = isMuted,
+                onToggleMute = onToggleMute,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationX = offsetX
+                        translationY = offsetY
+                        rotationZ = rotationDeg
+                        transformOrigin = TransformOrigin(0.5f, 0.85f)
+                    },
+                overlay = {
+                    if (stampAlpha > 0.02f) {
+                        val label = if (isRight) "TIENI" else "ELIMINA"
+                        val tint = if (isRight) KeepGreen else TrashRed
+                        val align = if (isRight) Alignment.TopStart else Alignment.TopEnd
+                        val stampRotation = if (isRight) -14f else 14f
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(tint.copy(alpha = stampAlpha * 0.16f)),
                         )
+
+                        Box(
+                            modifier = Modifier
+                                .align(align)
+                                .padding(28.dp)
+                                .graphicsLayer {
+                                    alpha = stampAlpha
+                                    rotationZ = stampRotation
+                                }
+                                .border(3.5.dp, tint, RoundedCornerShape(10.dp))
+                                .background(BgColor.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                color = tint,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.5.sp,
+                            )
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
     }
 }
 
 @Composable
 private fun PhotoCardSurface(
     photo: PhotoItem,
+    isActiveCard: Boolean,
+    isVideoPlaying: Boolean,
+    isMuted: Boolean,
+    onToggleMute: () -> Unit,
     modifier: Modifier = Modifier,
     overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {},
 ) {
@@ -742,6 +830,8 @@ private fun PhotoCardSurface(
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(photo.dateTakenMs))
     }
     var loadFailed by remember(photo.id) { mutableStateOf(false) }
+    var videoError by remember(photo.id) { mutableStateOf(false) }
+    var firstFrameRendered by remember(photo.id) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -762,7 +852,20 @@ private fun PhotoCardSurface(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (loadFailed) {
+        if (photo.isVideo && isActiveCard && !videoError) {
+            VideoPlayerSurface(
+                uri = photo.contentUri(),
+                isPlaying = isVideoPlaying,
+                isMuted = isMuted,
+                onFirstFrameRendered = { firstFrameRendered = true },
+                onError = { videoError = true },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(if (firstFrameRendered) 1f else 0f),
+            )
+        }
+
+        if (loadFailed && (!photo.isVideo || videoError)) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -775,7 +878,7 @@ private fun PhotoCardSurface(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Immagine non leggibile",
+                    text = "File non leggibile",
                     color = TextSecondary,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -793,21 +896,54 @@ private fun PhotoCardSurface(
                 )
                 .padding(horizontal = 18.dp, vertical = 16.dp),
         ) {
-            Column {
-                Text(
-                    text = formattedDate,
-                    color = TextPrimary,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "${photo.bucketName} · ${formatFileSize(photo.sizeBytes)}",
-                    color = TextSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = formattedDate,
+                        color = TextPrimary,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val videoSuffix = if (photo.isVideo && photo.durationMs > 0L) {
+                        " · Video ${formatDuration(photo.durationMs)}"
+                    } else if (photo.isVideo) {
+                        " · Video"
+                    } else {
+                        ""
+                    }
+                    Text(
+                        text = "${photo.bucketName} · ${formatFileSize(photo.sizeBytes)}$videoSuffix",
+                        color = TextSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (photo.isVideo && isActiveCard) {
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = BgColor.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onToggleMute),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                contentDescription = if (isMuted) "Attiva audio" else "Silenzia",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1038,6 +1174,23 @@ private fun TrashReviewScreen(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
+                        if (photo.isVideo) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = BgColor.copy(alpha = 0.78f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp),
+                            ) {
+                                Text(
+                                    text = formatDuration(photo.durationMs),
+                                    color = TextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                         Surface(
                             shape = CircleShape,
                             color = BgColor.copy(alpha = 0.78f),
@@ -1095,6 +1248,8 @@ private fun FullscreenPhotoDialog(
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(photo.dateTakenMs))
     }
     var showMenu by remember { mutableStateOf(false) }
+    var isPlaying by remember(photo.id) { mutableStateOf(true) }
+    var isMuted by remember(photo.id) { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1105,23 +1260,65 @@ private fun FullscreenPhotoDialog(
                 .fillMaxSize()
                 .background(Color.Black)
                 .statusBarsPadding()
-                .clickable(onClick = onDismiss),
+                .clickable {
+                    if (photo.isVideo) {
+                        isPlaying = !isPlaying
+                    } else {
+                        onDismiss()
+                    }
+                },
         ) {
-            AsyncImage(
-                model = photo.contentUri(),
-                contentDescription = photo.displayName,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (photo.isVideo) {
+                VideoPlayerSurface(
+                    uri = photo.contentUri(),
+                    isPlaying = isPlaying,
+                    isMuted = isMuted,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (!isPlaying) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(64.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Riproduci",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(36.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                AsyncImage(
+                    model = photo.contentUri(),
+                    contentDescription = photo.displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (photo.isVideo) {
+                    IconButton(onClick = { isMuted = !isMuted }) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                            contentDescription = if (isMuted) "Attiva audio" else "Silenzia",
+                            tint = TextPrimary,
+                        )
+                    }
+                }
                 Box {
                     IconButton(onClick = { showMenu = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "Opzioni foto", tint = TextPrimary)
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "Opzioni file", tint = TextPrimary)
                     }
                     DropdownMenu(
                         expanded = showMenu,

@@ -1,10 +1,11 @@
 package com.ilmazu.swipegallery.data
 
-import android.content.ContentUris
 import android.content.Context
 import android.content.IntentSender
+import android.net.Uri
 import android.provider.MediaStore
 import com.ilmazu.swipegallery.model.PhotoItem
+import com.ilmazu.swipegallery.model.contentUri
 import com.ilmazu.swipegallery.state.DeckState
 import com.ilmazu.swipegallery.state.HistoryEntry
 import com.ilmazu.swipegallery.state.decodeHistory
@@ -16,61 +17,104 @@ import kotlinx.coroutines.withContext
 
 object GalleryRepository {
     suspend fun loadPhotos(context: Context): List<PhotoItem> = withContext(Dispatchers.IO) {
-        val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-            MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.DATE_ADDED,
-            MediaStore.Images.Media.SIZE,
-        )
-        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
         val items = ArrayList<PhotoItem>()
-
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            null,
-            null,
-            sortOrder,
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-            val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            val dateTakenCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
-            val dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idCol)
-                val name = cursor.getString(nameCol)?.takeIf { it.isNotBlank() } ?: "Foto_$id"
-                val bucket = cursor.getString(bucketCol)?.takeIf { it.isNotBlank() } ?: "Galleria"
-                val dateTaken = cursor.getLong(dateTakenCol)
-                val dateAdded = cursor.getLong(dateAddedCol)
-                val size = cursor.getLong(sizeCol)
-                val timestampMs = if (dateTaken > 0L) dateTaken else dateAdded * 1000L
-
-                items.add(
-                    PhotoItem(
-                        id = id,
-                        displayName = name,
-                        bucketName = bucket,
-                        dateTakenMs = timestampMs,
-                        sizeBytes = size,
-                    )
-                )
-            }
-        }
-
+        items.addAll(
+            queryMedia(
+                context = context,
+                uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                isVideo = false,
+            )
+        )
+        items.addAll(
+            queryMedia(
+                context = context,
+                uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                isVideo = true,
+            )
+        )
         items.sortByDescending { it.dateTakenMs }
         items
     }
 
-    fun createTrashIntentSender(context: Context, photoIds: List<Long>): IntentSender? {
-        if (photoIds.isEmpty()) return null
-        val uris = photoIds.map { id ->
-            ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+    private fun queryMedia(
+        context: Context,
+        uri: Uri,
+        isVideo: Boolean,
+    ): List<PhotoItem> {
+        val projection = if (isVideo) {
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+                MediaStore.MediaColumns.DATE_TAKEN,
+                MediaStore.MediaColumns.DATE_ADDED,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.Video.VideoColumns.DURATION,
+            )
+        } else {
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+                MediaStore.MediaColumns.DATE_TAKEN,
+                MediaStore.MediaColumns.DATE_ADDED,
+                MediaStore.MediaColumns.SIZE,
+            )
         }
+        val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+        val items = ArrayList<PhotoItem>()
+
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                projection,
+                null,
+                null,
+                sortOrder,
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                val dateTakenCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN)
+                val dateAddedCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                val durationCol = if (isVideo) {
+                    cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION)
+                } else {
+                    -1
+                }
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val fallbackPrefix = if (isVideo) "Video" else "Foto"
+                    val name = cursor.getString(nameCol)?.takeIf { it.isNotBlank() } ?: "${fallbackPrefix}_$id"
+                    val bucket = cursor.getString(bucketCol)?.takeIf { it.isNotBlank() } ?: "Galleria"
+                    val dateTaken = cursor.getLong(dateTakenCol)
+                    val dateAdded = cursor.getLong(dateAddedCol)
+                    val size = cursor.getLong(sizeCol)
+                    val durationMs = if (durationCol >= 0) cursor.getLong(durationCol) else 0L
+                    val timestampMs = if (dateTaken > 0L) dateTaken else dateAdded * 1000L
+
+                    items.add(
+                        PhotoItem(
+                            id = id,
+                            displayName = name,
+                            bucketName = bucket,
+                            dateTakenMs = timestampMs,
+                            sizeBytes = size,
+                            isVideo = isVideo,
+                            durationMs = durationMs,
+                        )
+                    )
+                }
+            }
+        }
+        return items
+    }
+
+    fun createTrashIntentSender(context: Context, items: List<PhotoItem>): IntentSender? {
+        if (items.isEmpty()) return null
+        val uris = items.map { it.contentUri() }
         return MediaStore.createTrashRequest(context.contentResolver, uris, true).intentSender
     }
 }

@@ -27,6 +27,7 @@ data class SwipeUiState(
     val isLoading: Boolean = false,
     val hasPermission: Boolean = false,
     val isPartialAccess: Boolean = false,
+    val missingVideoPermission: Boolean = false,
     val showTrashScreen: Boolean = false,
     val fullscreenPhoto: PhotoItem? = null,
     val snackbarMessage: String? = null,
@@ -48,11 +49,16 @@ class SwipeViewModel(application: Application) : AndroidViewModel(application) {
         checkForUpdates(manual = false)
     }
 
-    fun onPermissionState(granted: Boolean, partial: Boolean) {
+    fun onPermissionState(granted: Boolean, partial: Boolean, missingVideoAccess: Boolean) {
         val current = _uiState.value
-        val shouldLoad = granted && (current.deck.allPhotos.isEmpty() || !current.hasPermission)
+        val videoJustGranted = current.missingVideoPermission && !missingVideoAccess
+        val shouldLoad = granted && (current.deck.allPhotos.isEmpty() || !current.hasPermission || videoJustGranted)
         _uiState.update {
-            it.copy(hasPermission = granted, isPartialAccess = partial)
+            it.copy(
+                hasPermission = granted,
+                isPartialAccess = partial,
+                missingVideoPermission = missingVideoAccess,
+            )
         }
         if (shouldLoad) {
             reloadGallery()
@@ -121,10 +127,10 @@ class SwipeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun buildTrashIntentSender(): IntentSender? {
-        val trashed = _uiState.value.deck.trashedIds
-        if (trashed.isEmpty()) return null
-        pendingTrashBatchIds = trashed.toSet()
-        return GalleryRepository.createTrashIntentSender(getApplication(), trashed)
+        val trashedItems = _uiState.value.deck.trashedPhotos
+        if (trashedItems.isEmpty()) return null
+        pendingTrashBatchIds = trashedItems.map { it.id }.toSet()
+        return GalleryRepository.createTrashIntentSender(getApplication(), trashedItems)
     }
 
     fun onTrashBatchResult(confirmed: Boolean) {
@@ -139,11 +145,12 @@ class SwipeViewModel(application: Application) : AndroidViewModel(application) {
             .sumOf { it.sizeBytes }
         val nextDeck = currentDeck.commitTrashSuccess(batchIds)
         sessionStore.save(nextDeck)
+        val countLabel = if (batchIds.size == 1) "1 elemento spostato" else "${batchIds.size} elementi spostati"
         _uiState.update {
             it.copy(
                 deck = nextDeck,
                 showTrashScreen = false,
-                snackbarMessage = "${batchIds.size} foto spostate nel cestino (${formatFileSize(freedBytes)})",
+                snackbarMessage = "$countLabel nel cestino (${formatFileSize(freedBytes)})",
             )
         }
     }

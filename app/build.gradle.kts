@@ -12,8 +12,8 @@ android {
         applicationId = "com.ilmazu.swipegallery"
         minSdk = 30
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
     }
 
     buildTypes {
@@ -50,6 +50,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("io.coil-kt.coil3:coil-compose:3.2.0")
+    implementation("io.coil-kt.coil3:coil-video:3.2.0")
+    implementation("androidx.media3:media3-exoplayer:1.6.1")
 
     testImplementation("junit:junit:4.13.2")
 }

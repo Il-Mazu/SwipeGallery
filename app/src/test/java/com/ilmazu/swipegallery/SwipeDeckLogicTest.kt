@@ -1,6 +1,7 @@
 package com.ilmazu.swipegallery
 
 import com.ilmazu.swipegallery.model.PhotoItem
+import com.ilmazu.swipegallery.model.formatDuration
 import com.ilmazu.swipegallery.state.DeckState
 import com.ilmazu.swipegallery.state.HistoryEntry
 import com.ilmazu.swipegallery.state.SwipeAction
@@ -146,5 +147,21 @@ class SwipeDeckLogicTest {
         assertEquals(SwipeAction.TRASH, resolveSwipeGesture(-190f, 0f, threshold, flingVel, minFlingDist))
         assertEquals(SwipeAction.KEEP, resolveSwipeGesture(65f, 1200f, threshold, flingVel, minFlingDist))
         assertEquals(SwipeAction.TRASH, resolveSwipeGesture(-65f, -1200f, threshold, flingVel, minFlingDist))
+    }
+
+    @Test
+    fun formatDurationAndMixedMediaDeckWork() {
+        assertEquals("0:00", formatDuration(0L))
+        assertEquals("0:09", formatDuration(9_000L))
+        assertEquals("1:05", formatDuration(65_000L))
+        assertEquals("1:02:05", formatDuration(3_725_000L))
+
+        val mixed = listOf(
+            PhotoItem(id = 10L, displayName = "clip.mp4", bucketName = "Camera", dateTakenMs = 4000L, sizeBytes = 5000L, isVideo = true, durationMs = 14_000L),
+            PhotoItem(id = 11L, displayName = "pic.jpg", bucketName = "Camera", dateTakenMs = 3000L, sizeBytes = 1000L),
+        )
+        val afterTrash = DeckState(allPhotos = mixed).swipeCurrent(SwipeAction.TRASH)
+        assertEquals(11L, afterTrash.currentPhoto?.id)
+        assertEquals(true, afterTrash.trashedPhotos.single().isVideo)
     }
 }

@@ -19,11 +19,13 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import com.ilmazu.swipegallery.model.PhotoItem
 import com.ilmazu.swipegallery.model.contentUri
+import com.ilmazu.swipegallery.model.mimeType
 import com.ilmazu.swipegallery.ui.SwipeGalleryApp
 import com.ilmazu.swipegallery.ui.SwipeViewModel
 
 class MainActivity : ComponentActivity() {
     private val viewModel: SwipeViewModel by viewModels()
+    private var requestedMissingVideoOnLaunch = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -44,6 +46,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         syncPermissionState()
+        if (viewModel.uiState.value.missingVideoPermission && !requestedMissingVideoOnLaunch) {
+            requestedMissingVideoOnLaunch = true
+            requestGalleryPermission()
+        }
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
@@ -79,7 +85,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openPhotoInGallery(photo: PhotoItem) {
         val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(photo.contentUri(), "image/*")
+            .setDataAndType(photo.contentUri(), photo.mimeType())
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         try {
             startActivity(intent)
@@ -92,10 +98,12 @@ class MainActivity : ComponentActivity() {
         val permissions = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
                 Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
             )
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
             )
             else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
@@ -103,19 +111,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncPermissionState() {
-        val fullGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            isGranted(Manifest.permission.READ_MEDIA_IMAGES)
-        } else {
-            isGranted(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        val partialGranted = !fullGranted &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            isGranted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val imagesGranted = isGranted(Manifest.permission.READ_MEDIA_IMAGES)
+            val videosGranted = isGranted(Manifest.permission.READ_MEDIA_VIDEO)
+            val partialGranted = !imagesGranted && !videosGranted &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                isGranted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
 
-        viewModel.onPermissionState(
-            granted = fullGranted || partialGranted,
-            partial = partialGranted,
-        )
+            viewModel.onPermissionState(
+                granted = imagesGranted || videosGranted || partialGranted,
+                partial = partialGranted,
+                missingVideoAccess = imagesGranted && !videosGranted,
+            )
+        } else {
+            val granted = isGranted(Manifest.permission.READ_EXTERNAL_STORAGE)
+            viewModel.onPermissionState(
+                granted = granted,
+                partial = false,
+                missingVideoAccess = false,
+            )
+        }
     }
 
     private fun isGranted(permission: String): Boolean =
